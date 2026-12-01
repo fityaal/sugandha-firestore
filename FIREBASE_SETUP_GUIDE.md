@@ -111,3 +111,17 @@ cookie session.
 The companion Android app (Flutter) lives in a separate `sugandha_mobile/`
 project and talks only to this API, never to Firestore directly — see its
 own README for setup and build instructions.
+
+
+## GST reports for the CA (new)
+
+Web: sidebar -> **Reports -> GST Reports (CA)** (`/reports/`). Pick a period and download the
+Sales (outward) or Purchase (inward) register as Excel or CSV.
+
+* Excel has two sheets: the full register (landscape, print-ready) and a rate-wise summary
+  (taxable / CGST / SGST / IGST, plus B2B vs B2C for sales) for GSTR-3B-style totals.
+* Tax split: if the party's GSTIN state code differs from your shop's state code (Settings ->
+  State Code) the supply is shown as IGST; otherwise CGST + SGST (half each).
+* Rows that share a duplicate invoice/bill number are highlighted and flagged "DUPLICATE ENTRY -
+  CHECK" so they can be verified before filing.
+* Install the new dependency once: `pip install -r requirements.txt` (adds `openpyxl`).
