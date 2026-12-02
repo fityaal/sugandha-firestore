@@ -27,8 +27,7 @@ def index():
     firms.sort(key=lambda x: (x.get('firm_name') or '').upper())
 
     today = date.today().strftime('%Y-%m-%d')
-    return render_template('purchase/entry.html', items=items, firms=firms, today=today)
-
+    return render_template('purchase/entry.html', items=items, firms=firms, today=today, edit=False, edit_data={})
 
 @purchase_bp.route('/save', methods=['POST'])
 def save():
