@@ -32,7 +32,8 @@ def index():
         shop=shop,
         today=today,
         edit=False,
-        edit_data={}
+        edit_data={},
+        invoice_items=[]
     )
 
 
