@@ -6,6 +6,7 @@ talks to Firestore the same way.
 """
 import os
 import time
+import threading
 import firebase_admin
 from firebase_admin import credentials, firestore
 from google.cloud.firestore_v1 import FieldFilter
@@ -78,36 +79,55 @@ def peek_sequence(counter_name: str, start_at: int = 0) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Read caching
-#
-# The dashboard, stock overview, and both reports don't do server-side
-# GROUP BY / LIKE (Firestore can't), so they pull an entire collection into
-# Python and filter/aggregate there. Each document in that pull is a billed
-# Firestore "read" -- with thousands of historical purchase/sale records,
-# a handful of page loads can burn through the free tier's 50,000-reads/day
-# quota in minutes. This is a short-TTL, per-process cache for exactly those
-# whole-collection reads, so repeated page loads within a few seconds reuse
-# the same data instead of re-fetching every document each time.
-#
-# Writes (save/delete) call invalidate_cache() for the affected collection
-# so your own changes always show up immediately; other staff/devices will
-# see them within CACHE_TTL_SECONDS.
+# Firestore read cache
 # ---------------------------------------------------------------------------
-CACHE_TTL_SECONDS = 20
+# Full collection scans are expensive. Cache them for a longer, configurable
+# period and ensure concurrent requests in the same process do not launch the
+# same scan simultaneously. A stale cached copy is served if Firestore returns
+# a transient quota/rate-limit error, so read-only pages can remain available.
+# Writes still call invalidate_cache() to make changes visible on the next read.
+# ---------------------------------------------------------------------------
+CACHE_TTL_SECONDS = max(60, int(os.environ.get('FIRESTORE_CACHE_TTL_SECONDS', '600')))
 _collection_cache = {}  # collection_name -> (fetched_at, list_of_dicts)
+_collection_locks = {}
+_cache_guard = threading.Lock()
+
+
+def _collection_lock(collection_name):
+    with _cache_guard:
+        return _collection_locks.setdefault(collection_name, threading.Lock())
 
 
 def cached_docs_list(collection_name: str, ttl: int = None):
+    """Return cached collection documents, avoiding duplicate concurrent scans."""
     if ttl is None:
         ttl = CACHE_TTL_SECONDS
     now = time.time()
     cached = _collection_cache.get(collection_name)
     if cached and (now - cached[0]) < ttl:
         return cached[1]
-    docs = docs_to_list(db.collection(collection_name).stream())
-    _collection_cache[collection_name] = (now, docs)
-    return docs
+
+    # Double-check after acquiring the lock: another request may have refreshed
+    # this collection while this request was waiting.
+    with _collection_lock(collection_name):
+        now = time.time()
+        cached = _collection_cache.get(collection_name)
+        if cached and (now - cached[0]) < ttl:
+            return cached[1]
+        try:
+            docs = docs_to_list(db.collection(collection_name).stream())
+            _collection_cache[collection_name] = (time.time(), docs)
+            return docs
+        except Exception as exc:
+            # Never hide a first-load failure. If a previous snapshot exists,
+            # serve it during a transient Firestore outage/throttle.
+            if cached:
+                print(f"[WARN] Firestore read failed for {collection_name}; serving cached snapshot: {exc}")
+                return cached[1]
+            raise
 
 
 def invalidate_cache(collection_name: str):
-    _collection_cache.pop(collection_name, None)
+    """Invalidate after a successful write; next read refreshes the collection."""
+    with _cache_guard:
+        _collection_cache.pop(collection_name, None)
