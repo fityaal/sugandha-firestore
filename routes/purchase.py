@@ -20,10 +20,10 @@ def _all_purchases():
 
 @purchase_bp.route('/')
 def index():
-    items = docs_to_list(db.collection('items').stream())
+    items = cached_docs_list('items')
     items.sort(key=lambda x: (x.get('item_name') or '').upper())
 
-    firms = docs_to_list(db.collection('firms').stream())
+    firms = cached_docs_list('firms')
     firms.sort(key=lambda x: (x.get('firm_name') or '').upper())
 
     today = date.today().strftime('%Y-%m-%d')
