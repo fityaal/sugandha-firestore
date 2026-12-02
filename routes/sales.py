@@ -26,7 +26,14 @@ def index():
     shop = shop_doc.to_dict() if shop_doc.exists else {}
 
     today = date.today().strftime('%Y-%m-%d')
-    return render_template('sales/entry.html', items=items, shop=shop, today=today)
+    return render_template(
+        'sales/entry.html',
+        items=items,
+        shop=shop,
+        today=today,
+        edit=False,
+        edit_data={}
+    )
 
 
 @sales_bp.route('/save', methods=['POST'])
