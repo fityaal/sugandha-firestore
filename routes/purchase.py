@@ -33,7 +33,7 @@ def index():
         firms=firms,
         today=today,
         edit=False,
-        edit_data={}
+        edit_data=None
     )
 
 
@@ -89,6 +89,87 @@ def save():
     invalidate_cache('purchases')
     flash(f'Purchase bill {bill_no} saved successfully!', 'success')
     return redirect(url_for('purchase.print_bill', id=doc_ref.id))
+
+
+@purchase_bp.route('/edit/<id>')
+def edit(id):
+    """Load an existing purchase into the entry form."""
+    doc = db.collection('purchases').document(id).get()
+    if not doc.exists:
+        flash('Purchase not found.', 'danger')
+        return redirect(url_for('purchase.report'))
+
+    edit_data = {**(doc.to_dict() or {}), 'id': doc.id}
+
+    items = cached_docs_list('items')
+    items.sort(key=lambda x: (x.get('item_name') or '').upper())
+    firms = cached_docs_list('firms')
+    firms.sort(key=lambda x: (x.get('firm_name') or '').upper())
+
+    return render_template(
+        'purchase/entry.html',
+        items=items,
+        firms=firms,
+        today=date.today().strftime('%Y-%m-%d'),
+        edit=True,
+        edit_data=edit_data
+    )
+
+
+@purchase_bp.route('/update/<id>', methods=['POST'])
+def update(id):
+    """Update an existing purchase without changing its stock/sold status."""
+    doc_ref = db.collection('purchases').document(id)
+    existing = doc_ref.get()
+    if not existing.exists:
+        flash('Purchase not found.', 'danger')
+        return redirect(url_for('purchase.report'))
+
+    f = request.form
+    bill_no = (f.get('bill_no') or '').strip()
+    item_name = (f.get('item_name') or '').strip()
+    if not bill_no or not item_name:
+        flash('Bill No. and Item Name are required.', 'danger')
+        return redirect(url_for('purchase.edit', id=id))
+
+    item_matches = db.collection('items').where('item_name', '==', item_name).limit(1).get()
+    item_id = item_matches[0].id if item_matches else None
+
+    unit_price = float(f.get('unit_price') or 0)
+    qty = int(f.get('qty') or 1)
+    gst_pct = float(f.get('gst_percent') or 0)
+    total_price = unit_price * qty
+    price_without_gst = round(total_price / (1 + gst_pct / 100), 2) if gst_pct else round(total_price, 2)
+    gst_amount = round(total_price - price_without_gst, 2)
+
+    # Preserve fields managed by other workflows, especially whether the
+    # purchased item has already been sold and its original creation time.
+    doc_ref.update({
+        'item_id': item_id,
+        'item_name': item_name,
+        'purchase_date': f.get('purchase_date', ''),
+        'bill_no': bill_no,
+        'qty': qty,
+        'unit_price': unit_price,
+        'price_without_gst': price_without_gst,
+        'gst_percent': gst_pct,
+        'gst_amount': gst_amount,
+        'total_price': total_price,
+        'firm_id': f.get('firm_id') or None,
+        'firm_name': f.get('firm_name', ''),
+        'firm_address': f.get('firm_address', ''),
+        'firm_gst_no': f.get('firm_gst_no', ''),
+        'firm_mobile': f.get('firm_mobile', ''),
+        'hsn': f.get('hsn', ''),
+        'imei': f.get('imei', ''),
+        'color': f.get('color', ''),
+        'ram': f.get('ram', ''),
+        'memory': f.get('memory', ''),
+    })
+
+    invalidate_cache('purchases')
+    flash(f'Purchase bill {bill_no} updated successfully!', 'success')
+    return redirect(url_for('purchase.print_bill', id=id))
 
 
 @purchase_bp.route('/report')
