@@ -480,68 +480,8 @@ def stock_overview():
 @api_bp.route('/dashboard', methods=['GET'])
 @api_login_required
 def dashboard():
-    import routes.dashboard as dash_logic
-    from flask import render_template_string  # unused, placeholder import safety
-
-    purchases = cached_docs_list('purchases')
-    sales = cached_docs_list('sales')
-    items = cached_docs_list('items')
-
-    today = date.today()
-    monthly_revenue, monthly_count = 0.0, 0
-    today_revenue, today_count = 0.0, 0
-    payment_totals = {}
-    six_months_ago = today.replace(day=1)
-    for _ in range(5):
-        prev_month = six_months_ago.month - 1 or 12
-        prev_year = six_months_ago.year - 1 if six_months_ago.month == 1 else six_months_ago.year
-        six_months_ago = six_months_ago.replace(year=prev_year, month=prev_month, day=1)
-
-    chart_buckets = {}
-    for s in sales:
-        d = dash_logic._parse_date(s.get('sell_date'))
-        price = float(s.get('total_price') or 0)
-        if d is None:
-            continue
-        if d.year == today.year and d.month == today.month:
-            monthly_revenue += price
-            monthly_count += 1
-            pt = s.get('payment_type', 'CASH')
-            payment_totals.setdefault(pt, {'cnt': 0, 'total': 0.0})
-            payment_totals[pt]['cnt'] += 1
-            payment_totals[pt]['total'] += price
-        if d == today:
-            today_revenue += price
-            today_count += 1
-        if d >= six_months_ago:
-            key = f"{d.year}-{d.month:02d}"
-            chart_buckets.setdefault(key, {'revenue': 0.0, 'cnt': 0})
-            chart_buckets[key]['revenue'] += price
-            chart_buckets[key]['cnt'] += 1
-
-    stock_by_item = {}
-    for p in purchases:
-        if not p.get('sold') and p.get('item_id'):
-            stock_by_item[p['item_id']] = stock_by_item.get(p['item_id'], 0) + 1
-    items_by_id = {i['id']: i for i in items}
-    low_stock = [{'item_name': items_by_id[iid].get('item_name', ''), 'stock': cnt}
-                 for iid, cnt in stock_by_item.items() if 1 <= cnt <= 3 and iid in items_by_id]
-    low_stock.sort(key=lambda r: r['stock'])
-    low_stock = low_stock[:12]
-
-    return jsonify({
-        'success': True,
-        'total_purchases': len(purchases),
-        'total_sales': len(sales),
-        'monthly_revenue': monthly_revenue, 'monthly_count': monthly_count,
-        'today_revenue': today_revenue, 'today_count': today_count,
-        'stock_count': sum(1 for p in purchases if not p.get('sold')),
-        'low_stock': low_stock,
-        'chart_data': [{'month': k, **v} for k, v in sorted(chart_buckets.items())],
-        'payment_split': [{'payment_type': k, **v} for k, v in payment_totals.items()],
-        'recent_sales': _jsonable(sorted(sales, key=lambda r: r.get('created_at') or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:10]),
-        'recent_purchases': _jsonable(sorted(purchases, key=lambda r: r.get('created_at') or datetime.min.replace(tzinfo=timezone.utc), reverse=True)[:8]),
-    })
+    from dashboard_service import build_dashboard_data
+    return jsonify({'success': True, **_jsonable(build_dashboard_data())})
 
 
 # ------------------------------------------------------------ settings ----
