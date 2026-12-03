@@ -2,7 +2,9 @@
 from collections import defaultdict
 from datetime import date, datetime
 import calendar
+
 from google.cloud.firestore_v1 import Query
+from google.cloud.firestore_v1.base_query import FieldFilter
 from app import db
 
 
@@ -12,8 +14,10 @@ def _count(query):
 
 
 def _money(value):
-    try: return float(value or 0)
-    except (TypeError, ValueError): return 0.0
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
 
 
 def build_dashboard_data():
@@ -26,19 +30,29 @@ def build_dashboard_data():
 
     purchases_ref = db.collection("purchases")
     sales_ref = db.collection("sales")
+
     total_purchases = _count(purchases_ref)
     total_sales = _count(sales_ref)
-    stock_count = total_purchases - _count(purchases_ref.where("sold", "==", True))
+    # Count in-stock records directly. This is one aggregation query.
+    stock_query = purchases_ref.where(filter=FieldFilter("sold", "==", False))
+    stock_count = _count(stock_query)
 
-    # Read only the six-month sales window, not the entire sales collection.
     monthly_revenue = monthly_count = today_revenue = today_count = 0
     payment_totals = defaultdict(lambda: {"cnt": 0, "total": 0.0})
     chart_buckets = defaultdict(lambda: {"revenue": 0.0, "cnt": 0})
-    query = sales_ref.where("sell_date", ">=", six_months_start.isoformat())
-    for snap in query.stream():
+
+    sales_query = sales_ref.where(
+        filter=FieldFilter("sell_date", ">=", six_months_start.isoformat())
+    ).where(
+        filter=FieldFilter("sell_date", "<=", today.isoformat())
+    )
+
+    for snap in sales_query.stream():
         sale = snap.to_dict() or {}
-        try: sale_date = datetime.strptime(sale.get("sell_date"), "%Y-%m-%d").date()
-        except (TypeError, ValueError): continue
+        try:
+            sale_date = datetime.strptime(sale.get("sell_date"), "%Y-%m-%d").date()
+        except (TypeError, ValueError):
+            continue
         amount = _money(sale.get("total_price"))
         if sale_date.year == today.year and sale_date.month == today.month:
             monthly_revenue += amount
@@ -53,29 +67,58 @@ def build_dashboard_data():
         bucket["revenue"] += amount
         bucket["cnt"] += 1
 
-    recent_sales = [{**(d.to_dict() or {}), "id": d.id}
-                    for d in sales_ref.order_by("created_at", direction=Query.DESCENDING).limit(10).stream()]
-    recent_purchases = [{**(d.to_dict() or {}), "id": d.id}
-                        for d in purchases_ref.order_by("created_at", direction=Query.DESCENDING).limit(8).stream()]
+    recent_sales = [
+        {**(doc.to_dict() or {}), "id": doc.id}
+        for doc in sales_ref.order_by("created_at", direction=Query.DESCENDING).limit(10).stream()
+    ]
+    recent_purchases = [
+        {**(doc.to_dict() or {}), "id": doc.id}
+        for doc in purchases_ref.order_by("created_at", direction=Query.DESCENDING).limit(8).stream()
+    ]
 
-    # Count per item through aggregation queries; no purchase documents downloaded.
+    # IMPORTANT: Do not run aggregation queries inside the item loop.
+    # The earlier implementation made two count() calls per item and could
+    # exceed Gunicorn's request timeout. Fetch in-stock purchase docs once,
+    # then calculate the per-item counts in memory.
     low_stock = []
-    for item_snap in db.collection("items").stream():
-        item = item_snap.to_dict() or {}
-        item_purchases = purchases_ref.where("item_id", "==", item_snap.id)
-        count = _count(item_purchases) - _count(item_purchases.where("sold", "==", True))
-        if 1 <= count <= 3:
-            low_stock.append({"item_name": item.get("item_name", ""), "stock": count})
-    low_stock.sort(key=lambda r: r["stock"])
+    items = list(db.collection("items").stream())
+    items_by_id = {doc.id: (doc.to_dict() or {}) for doc in items}
+    stock_by_item = defaultdict(int)
+    for doc in stock_query.stream():
+        purchase = doc.to_dict() or {}
+        item_id = purchase.get("item_id")
+        if item_id:
+            stock_by_item[item_id] += 1
 
-    chart_data = [{"yr": y, "mo": m, "month": f"{calendar.month_abbr[m]} {y}",
-                   "revenue": v["revenue"], "cnt": v["cnt"]}
-                  for (y, m), v in sorted(chart_buckets.items())]
-    payment_split = [{"payment_type": k, **v}
-                     for k, v in sorted(payment_totals.items(), key=lambda pair: -pair[1]["total"])]
-    return {"total_purchases": total_purchases, "total_sales": total_sales,
-            "monthly_revenue": monthly_revenue, "monthly_count": monthly_count,
-            "today_revenue": today_revenue, "today_count": today_count,
-            "stock_count": stock_count, "recent_sales": recent_sales,
-            "recent_purchases": recent_purchases, "low_stock": low_stock[:12],
-            "chart_data": chart_data, "payment_split": payment_split}
+    for item_id, count in stock_by_item.items():
+        if 1 <= count <= 3 and item_id in items_by_id:
+            low_stock.append({
+                "item_name": items_by_id[item_id].get("item_name", ""),
+                "stock": count,
+            })
+    low_stock.sort(key=lambda row: row["stock"])
+
+    chart_data = [
+        {"yr": year, "mo": month, "month": f"{calendar.month_abbr[month]} {year}",
+         "revenue": values["revenue"], "cnt": values["cnt"]}
+        for (year, month), values in sorted(chart_buckets.items())
+    ]
+    payment_split = [
+        {"payment_type": key, "cnt": values["cnt"], "total": values["total"]}
+        for key, values in sorted(payment_totals.items(), key=lambda pair: -pair[1]["total"])
+    ]
+
+    return {
+        "total_purchases": total_purchases,
+        "total_sales": total_sales,
+        "monthly_revenue": monthly_revenue,
+        "monthly_count": monthly_count,
+        "today_revenue": today_revenue,
+        "today_count": today_count,
+        "stock_count": stock_count,
+        "recent_sales": recent_sales,
+        "recent_purchases": recent_purchases,
+        "low_stock": low_stock[:12],
+        "chart_data": chart_data,
+        "payment_split": payment_split,
+    }
