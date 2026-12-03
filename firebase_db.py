@@ -105,6 +105,7 @@ def cached_docs_list(collection_name: str, ttl: int = None):
     now = time.time()
     cached = _collection_cache.get(collection_name)
     if cached and (now - cached[0]) < ttl:
+        print(f"[FIRESTORE_CACHE] HIT collection={collection_name} docs={len(cached[1])}")
         return cached[1]
 
     # Double-check after acquiring the lock: another request may have refreshed
@@ -113,10 +114,15 @@ def cached_docs_list(collection_name: str, ttl: int = None):
         now = time.time()
         cached = _collection_cache.get(collection_name)
         if cached and (now - cached[0]) < ttl:
+            print(f"[FIRESTORE_CACHE] HIT_AFTER_LOCK collection={collection_name} docs={len(cached[1])}")
             return cached[1]
+        started = time.time()
+        print(f"[FIRESTORE_CACHE] MISS_FULL_SCAN collection={collection_name}")
         try:
             docs = docs_to_list(db.collection(collection_name).stream())
+            elapsed = time.time() - started
             _collection_cache[collection_name] = (time.time(), docs)
+            print(f"[FIRESTORE_CACHE] REFRESHED collection={collection_name} docs={len(docs)} seconds={elapsed:.2f}")
             return docs
         except Exception as exc:
             # Never hide a first-load failure. If a previous snapshot exists,
@@ -130,4 +136,5 @@ def cached_docs_list(collection_name: str, ttl: int = None):
 def invalidate_cache(collection_name: str):
     """Invalidate after a successful write; next read refreshes the collection."""
     with _cache_guard:
-        _collection_cache.pop(collection_name, None)
+        existed = _collection_cache.pop(collection_name, None) is not None
+    print(f"[FIRESTORE_CACHE] INVALIDATE collection={collection_name} had_cache={existed}")
