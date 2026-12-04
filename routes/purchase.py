@@ -18,6 +18,27 @@ def _all_purchases():
     return cached_docs_list('purchases')
 
 
+def _normalize_imei(value):
+    """Normalize IMEI input so spaces and hyphens cannot bypass duplicate checks."""
+    return ''.join(ch for ch in (value or '').strip() if ch.isdigit())
+
+
+def _find_duplicate_imei(imei, exclude_id=None):
+    """Return an existing purchase with this IMEI, excluding the record being edited."""
+    normalized = _normalize_imei(imei)
+    if not normalized:
+        return None
+
+    # Existing records are queried directly in Firestore; no full collection scan.
+    matches = db.collection('purchases').where('imei', '==', normalized).limit(5).get()
+    for match in matches:
+        if exclude_id and match.id == exclude_id:
+            continue
+        data = match.to_dict() or {}
+        return {**data, 'id': match.id}
+    return None
+
+
 @purchase_bp.route('/')
 def index():
     items = cached_docs_list('items')
@@ -43,6 +64,16 @@ def save():
     bill_no = (f.get('bill_no') or '').strip()
     if not bill_no:
         flash('Bill No. is required.', 'danger')
+        return redirect(url_for('purchase.index'))
+
+    imei = _normalize_imei(f.get('imei', ''))
+    duplicate = _find_duplicate_imei(imei)
+    if duplicate:
+        flash(
+            f'Duplicate IMEI blocked. This IMEI already exists in purchase bill '
+            f"{duplicate.get('bill_no', 'N/A')} ({duplicate.get('purchase_date', 'date unavailable')}).",
+            'danger'
+        )
         return redirect(url_for('purchase.index'))
 
     # Resolve item_id
@@ -78,7 +109,7 @@ def save():
         'firm_gst_no': f.get('firm_gst_no', ''),
         'firm_mobile': f.get('firm_mobile', ''),
         'hsn': f.get('hsn', ''),
-        'imei': f.get('imei', ''),
+        'imei': imei,
         'color': f.get('color', ''),
         'ram': f.get('ram', ''),
         'memory': f.get('memory', ''),
@@ -132,6 +163,16 @@ def update(id):
         flash('Bill No. and Item Name are required.', 'danger')
         return redirect(url_for('purchase.edit', id=id))
 
+    imei = _normalize_imei(f.get('imei', ''))
+    duplicate = _find_duplicate_imei(imei, exclude_id=id)
+    if duplicate:
+        flash(
+            f'Duplicate IMEI blocked. This IMEI already exists in purchase bill '
+            f"{duplicate.get('bill_no', 'N/A')} ({duplicate.get('purchase_date', 'date unavailable')}).",
+            'danger'
+        )
+        return redirect(url_for('purchase.edit', id=id))
+
     item_matches = db.collection('items').where('item_name', '==', item_name).limit(1).get()
     item_id = item_matches[0].id if item_matches else None
 
@@ -161,7 +202,7 @@ def update(id):
         'firm_gst_no': f.get('firm_gst_no', ''),
         'firm_mobile': f.get('firm_mobile', ''),
         'hsn': f.get('hsn', ''),
-        'imei': f.get('imei', ''),
+        'imei': imei,
         'color': f.get('color', ''),
         'ram': f.get('ram', ''),
         'memory': f.get('memory', ''),
@@ -238,6 +279,26 @@ def delete(id):
     invalidate_cache('purchases')
     flash('Purchase record deleted.', 'success')
     return redirect(url_for('purchase.report'))
+
+
+@purchase_bp.route('/api/check-imei')
+def check_imei():
+    imei = _normalize_imei(request.args.get('imei', ''))
+    exclude_id = request.args.get('exclude_id') or None
+    if not imei:
+        return jsonify({'duplicate': False})
+
+    duplicate = _find_duplicate_imei(imei, exclude_id=exclude_id)
+    if not duplicate:
+        return jsonify({'duplicate': False})
+
+    return jsonify({
+        'duplicate': True,
+        'bill_no': duplicate.get('bill_no', 'N/A'),
+        'purchase_date': duplicate.get('purchase_date', ''),
+        'firm_name': duplicate.get('firm_name', ''),
+        'sold': bool(duplicate.get('sold', False)),
+    })
 
 
 @purchase_bp.route('/api/firm-details')
